@@ -458,6 +458,15 @@ def _get_index() -> VectorStoreIndex:
     return _index
 
 
+def preload_menu_index() -> None:
+    """Load the index into THIS process now (building it on disk first if it doesn't
+    exist yet). Blocking by design: call it from the worker's main process at startup
+    (so the on-disk index is built exactly once, never by many processes at the same
+    time) and from each job process's setup hook (so the ~6s Chroma load happens
+    while the process is idle, not while a guest waits for the greeting)."""
+    _get_index()
+
+
 async def warm_menu_index() -> None:
     """Load the Chroma index and run one tiny retrieval ahead of time, so the guest's
     FIRST real menu question doesn't pay the cold-start pause (chromadb startup +

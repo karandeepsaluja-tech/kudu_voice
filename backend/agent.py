@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import sys
+import time
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
@@ -16,6 +17,7 @@ from menu_rag import (
     SERVICES,
     build_instructions,
     build_menu_catalog,
+    preload_menu_index,
     query_menu,
     warm_menu_index,
 )
@@ -32,6 +34,7 @@ from livekit.agents import (
     BuiltinAudioClip,
     FunctionTool,
     JobContext,
+    JobProcess,
     RunContext,
     ToolError,
     cli,
@@ -398,9 +401,22 @@ async def new_userdata() -> Userdata:
 # which collides with another agent already running on this shared box. Pin it to a
 # free port (env-overridable, same pattern as the kapstone agent) and bind it to
 # loopback -- nothing outside this machine needs to reach it.
+def prewarm_process(proc: JobProcess) -> None:
+    # Runs in every standby process BEFORE it is handed a call. Loading the Chroma
+    # menu index here (instead of at the start of the call) takes ~6s off the wait
+    # for the greeting on Railway, whose CPUs are slower per core than the dev box.
+    started = time.perf_counter()
+    preload_menu_index()
+    logger.info("menu index preloaded in %.1fs", time.perf_counter() - started)
+
+
 server = AgentServer(
     host="127.0.0.1",
     port=int(os.getenv("KUDU_AGENT_HTTP_PORT", "8082")),
+    setup_fnc=prewarm_process,
+    # Process start + index load can pass the 10s default on Railway's CPUs; a
+    # timed-out process is thrown away and restarted, so give it room.
+    initialize_process_timeout=60.0,
 )
 
 
@@ -579,4 +595,9 @@ async def drive_thru_agent(ctx: JobContext) -> None:
 
 
 if __name__ == "__main__":
+    # Build the on-disk menu index ONCE, here in the main process, before any job
+    # process starts. Otherwise, on a fresh container with no chroma-storage/, every
+    # standby process would find an empty index and try to build it at the same time.
+    if len(sys.argv) > 1 and sys.argv[1] in ("start", "dev", "console"):
+        preload_menu_index()
     cli.run_app(server)
